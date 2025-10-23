@@ -8,6 +8,9 @@
 (define-constant err-user-not-registered (err u106))
 (define-constant err-invalid-session (err u107))
 (define-constant err-session-expired (err u108))
+(define-constant err-referral-not-found (err u109))
+(define-constant err-self-referral (err u110))
+(define-constant err-already-claimed (err u111))
 
 (define-fungible-token wifi-reward-token)
 
@@ -59,6 +62,24 @@
 (define-data-var platform-fee-rate uint u5)
 (define-data-var min-session-duration uint u10)
 (define-data-var max-session-duration uint u1000)
+(define-data-var referral-bonus uint u50)
+
+(define-map referrals
+    principal
+    {
+        referred-by: principal,
+        referral-count: uint,
+        total-referral-rewards: uint,
+    }
+)
+
+(define-map referral-claims
+    {
+        referrer: principal,
+        referee: principal,
+    }
+    bool
+)
 
 (define-read-only (get-access-point (owner principal))
     (map-get? access-points owner)
@@ -82,6 +103,26 @@
 
 (define-read-only (get-platform-fee-rate)
     (var-get platform-fee-rate)
+)
+
+(define-read-only (get-referral-info (user principal))
+    (map-get? referrals user)
+)
+
+(define-read-only (get-referral-bonus)
+    (var-get referral-bonus)
+)
+
+(define-read-only (has-claimed-referral
+        (referrer principal)
+        (referee principal)
+    )
+    (default-to false
+        (map-get? referral-claims {
+            referrer: referrer,
+            referee: referee,
+        })
+    )
 )
 
 (define-read-only (calculate-reward
@@ -128,6 +169,70 @@
             is-verified: false,
         })
         (ok true)
+    )
+)
+
+(define-public (register-user-with-referral (referrer principal))
+    (let ((existing-user (get-user-profile tx-sender)))
+        (asserts! (is-none existing-user) err-already-exists)
+        (asserts! (not (is-eq tx-sender referrer)) err-self-referral)
+        (asserts! (is-some (get-user-profile referrer)) err-user-not-registered)
+        (map-set user-profiles tx-sender {
+            reputation-score: u100,
+            total-shared: u0,
+            total-earned: u0,
+            sessions-hosted: u0,
+            sessions-used: u0,
+            is-verified: false,
+        })
+        (map-set referrals tx-sender {
+            referred-by: referrer,
+            referral-count: u0,
+            total-referral-rewards: u0,
+        })
+        (let ((referrer-info (default-to {
+                referred-by: tx-sender,
+                referral-count: u0,
+                total-referral-rewards: u0,
+            }
+                (get-referral-info referrer)
+            )))
+            (map-set referrals referrer
+                (merge referrer-info { referral-count: (+ (get referral-count referrer-info) u1) })
+            )
+        )
+        (ok true)
+    )
+)
+
+(define-public (claim-referral-reward (referee principal))
+    (let (
+            (referee-info (unwrap! (get-referral-info referee) err-referral-not-found))
+            (referrer-info (default-to {
+                referred-by: tx-sender,
+                referral-count: u0,
+                total-referral-rewards: u0,
+            }
+                (get-referral-info tx-sender)
+            ))
+            (bonus-amount (var-get referral-bonus))
+        )
+        (asserts! (is-eq tx-sender (get referred-by referee-info)) err-owner-only)
+        (asserts! (not (has-claimed-referral tx-sender referee))
+            err-already-claimed
+        )
+        (asserts! (is-some (get-user-profile referee)) err-user-not-registered)
+        (try! (ft-mint? wifi-reward-token bonus-amount tx-sender))
+        (map-set referral-claims {
+            referrer: tx-sender,
+            referee: referee,
+        }
+            true
+        )
+        (map-set referrals tx-sender
+            (merge referrer-info { total-referral-rewards: (+ (get total-referral-rewards referrer-info) bonus-amount) })
+        )
+        (ok bonus-amount)
     )
 )
 
@@ -298,6 +403,15 @@
         (asserts! (<= new-rate u20) err-invalid-amount)
         (var-set platform-fee-rate new-rate)
         (ok new-rate)
+    )
+)
+
+(define-public (update-referral-bonus (new-bonus uint))
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (> new-bonus u0) err-invalid-amount)
+        (var-set referral-bonus new-bonus)
+        (ok new-bonus)
     )
 )
 
