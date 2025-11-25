@@ -442,3 +442,82 @@
         (ok true)
     )
 )
+
+(define-constant err-invalid-rating (err u400))
+(define-data-var feedback-next-id uint u1)
+
+(define-map feedbacks
+    uint
+    {
+        user: principal,
+        rating: uint,
+        note: (string-ascii 80),
+        block: uint,
+    }
+)
+
+(define-map user-feedback-stats
+    principal
+    {
+        count: uint,
+        sum: uint,
+    }
+)
+
+(define-read-only (get-feedback (id uint))
+    (map-get? feedbacks id)
+)
+
+(define-read-only (get-user-feedback-stats (user principal))
+    (default-to {
+        count: u0,
+        sum: u0,
+    }
+        (map-get? user-feedback-stats user)
+    )
+)
+
+(define-read-only (get-user-average-rating (user principal))
+    (let ((stats (default-to {
+            count: u0,
+            sum: u0,
+        }
+            (map-get? user-feedback-stats user)
+        )))
+        (if (> (get count stats) u0)
+            (some (/ (get sum stats) (get count stats)))
+            none
+        )
+    )
+)
+
+(define-public (submit-feedback
+        (rating uint)
+        (note (string-ascii 80))
+    )
+    (let (
+            (rid (var-get feedback-next-id))
+            (blk stacks-block-height)
+            (existing (map-get? user-feedback-stats tx-sender))
+            (cur (default-to {
+                count: u0,
+                sum: u0,
+            }
+                existing
+            ))
+        )
+        (asserts! (and (>= rating u1) (<= rating u5)) err-invalid-rating)
+        (map-set feedbacks rid {
+            user: tx-sender,
+            rating: rating,
+            note: note,
+            block: blk,
+        })
+        (map-set user-feedback-stats tx-sender {
+            count: (+ (get count cur) u1),
+            sum: (+ (get sum cur) rating),
+        })
+        (var-set feedback-next-id (+ rid u1))
+        (ok rid)
+    )
+)
